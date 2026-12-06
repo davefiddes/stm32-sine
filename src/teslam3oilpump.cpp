@@ -86,6 +86,13 @@ static const float FlowPerBit = 0.06;
 //! pump in 10ms ticks
 static const uint16_t StatusTimeout = 500;
 
+//! \brief How long we accept no valid oil temperature from the pump before
+//! treating the temperature as unknown, in 10ms ticks (3 seconds). The pump
+//! reports temperature every 100ms, so this is about 30 missed readings in a
+//! row: long enough to ride out the odd bad frame, short compared with how
+//! quickly oil temperature can change. This is our choice, not a Tesla value
+static const uint16_t OilTempTimeout = 300;
+
 //! \brief Lowest permitted oil temperature
 static const int MinimumOilTemp = -30;
 
@@ -93,8 +100,8 @@ static const int MinimumOilTemp = -30;
  * \brief Initialise the oil pump controller
  */
 TeslaM3OilPump::TeslaM3OilPump()
-: lin(nullptr), tickCount(0), ticksSinceLastResponse(0), oilTempValid(false),
-  oilTempController()
+: lin(nullptr), tickCount(0), ticksSinceLastResponse(0),
+  ticksSinceValidTemp(0), oilTempValid(false), oilTempController()
 {
 }
 
@@ -203,6 +210,7 @@ void TeslaM3OilPump::ProcessStatusResponse()
          int tmpoil = MAX(MinimumOilTemp, data[3] - TempOffset);
          Param::SetInt(Param::tmpoil, tmpoil);
          oilTempValid = true;
+         ticksSinceValidTemp = 0;
       }
 
       // Flow the pump is actually delivering. This shows whether the pump is
@@ -243,6 +251,27 @@ void TeslaM3OilPump::ProcessStatusResponse()
  */
 void TeslaM3OilPump::CheckForFaults()
 {
+   // The pump can keep answering while sending "no reading" for temperature.
+   // Don't keep using an old temperature in that case
+   if (ticksSinceValidTemp < OilTempTimeout)
+   {
+      ticksSinceValidTemp++;
+   }
+   else if (ticksSinceValidTemp == OilTempTimeout)
+   {
+      // Advance beyond the timeout to avoid posting the error repeatedly
+      ticksSinceValidTemp++;
+
+      // Log the oil pump fault. Posting it does not derate the drive
+      ErrorMessage::Post(ERR_OILPUMPFAULT);
+
+      // Send 0xFF to the pump and run it at its hot speed. Setting the
+      // lowest temperature stops the oil temperature derate acting on a
+      // frozen value, the same as when the pump stops answering
+      oilTempValid = false;
+      Param::SetInt(Param::tmpoil, MinimumOilTemp);
+   }
+
    if (ticksSinceLastResponse < StatusTimeout)
    {
       ticksSinceLastResponse++;
@@ -274,5 +303,6 @@ void TeslaM3OilPump::CheckForFaults()
  */
 void TeslaM3OilPump::Ms100Task()
 {
+   oilTempController.SetOilTempValid(oilTempValid);
    oilTempController.Ms100Task();
 }

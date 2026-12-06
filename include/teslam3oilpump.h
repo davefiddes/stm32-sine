@@ -71,6 +71,7 @@ private:
    LinBus*           lin;
    uint8_t           tickCount;
    uint16_t          ticksSinceLastResponse;
+   uint16_t          ticksSinceValidTemp;
    bool              oilTempValid;
    OilTempController oilTempController;
 };

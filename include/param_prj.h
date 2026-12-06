@@ -170,8 +170,8 @@
     PARAM_ENTRY(CAT_OILPUMP, tmpoilmax,   "°C",     70,    100,    100,      165 ) \
     PARAM_ENTRY(CAT_OILPUMP, tmpoilhigh,  "°C",     10,    100,     45,      166 ) \
     PARAM_ENTRY(CAT_OILPUMP, tmpoillow,   "°C",     10,    100,     25,      167 ) \
-    PARAM_ENTRY(CAT_OILPUMP, pumpspeed,   "dig",     0,    150,     70,      164 ) \
-    PARAM_ENTRY(CAT_OILPUMP, pumpspeedidle,"dig",    0,    150,     15,      168 ) \
+    PARAM_ENTRY(CAT_OILPUMP, pumpspeed,   "dig",     15,   150,     70,      164 ) \
+    PARAM_ENTRY(CAT_OILPUMP, pumpspeedidle,"dig",    15,   150,     15,      168 ) \
 
 #define VALUE_BLOCK1 \
     VALUE_ENTRY(version,     VERSTR,  2039 ) \

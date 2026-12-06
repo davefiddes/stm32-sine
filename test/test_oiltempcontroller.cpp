@@ -48,11 +48,12 @@ void OilTempControllerTest::TestCaseSetup()
    Param::SetInt(Param::tmpoil, 25);
 }
 
-static void StartupHasZeroPumpSpeed()
+static void StartupHasMinimumPumpSpeed()
 {
    OilTempController otc;
 
-   ASSERT(otc.PumpSpeed() == 0);
+   // 0.9 LPM, never zero while the pump is meant to run
+   ASSERT(otc.PumpSpeed() == 15);
 }
 
 static void IdleSpeedIsLow()
@@ -114,11 +115,35 @@ static void SpeedIsNeverAboveAbsoluteMaximum()
    Param::SetInt(Param::opmode, MOD_RUN);
    Param::SetInt(Param::tmpoil, 100);
 
-   // Bypass the parameter range check to simulate a stale saved value
+   // Simulate an old value restored from flash, which skips the range check
    Param::SetInt(Param::pumpspeed, 255);
    otc.Ms100Task();
 
-   ASSERT(otc.PumpSpeed() <= 150);
+   ASSERT(otc.PumpSpeed() == 150);
+}
+
+static void SpeedIsNeverBelowMinimum()
+{
+   OilTempController otc;
+   Param::SetInt(Param::opmode, MOD_RUN);
+
+   // Simulate a zero restored from flash, which skips the range check
+   Param::SetInt(Param::pumpspeed, 0);
+   otc.Ms100Task();
+
+   ASSERT(otc.PumpSpeed() == 15);
+}
+
+static void HotSpeedWhenOilTempNotValid()
+{
+   OilTempController otc;
+   Param::SetInt(Param::opmode, MOD_RUN);
+
+   // Cool oil reading, but it can't be trusted
+   otc.SetOilTempValid(false);
+   otc.Ms100Task();
+
+   ASSERT(otc.PumpSpeed() == 90);
 }
 
 static void MidOperatingSpeedWhenMiddleTempAndRunning()
@@ -147,12 +172,14 @@ static void HotSpeedWhenTempLimitsConfiguredWrong()
 
 REGISTER_TEST(
    OilTempControllerTest,
-   StartupHasZeroPumpSpeed,
+   StartupHasMinimumPumpSpeed,
    IdleSpeedIsLow,
    NormalOperatingSpeedWhenInRunMode,
    HotSpeedWhenHotInRunMode,
    HotSpeedWhenHotButSwitchedOff,
    ConfiguredSpeedAboveHotSpeedIsNotReducedWhenHot,
    SpeedIsNeverAboveAbsoluteMaximum,
+   SpeedIsNeverBelowMinimum,
+   HotSpeedWhenOilTempNotValid,
    MidOperatingSpeedWhenMiddleTempAndRunning,
    HotSpeedWhenTempLimitsConfiguredWrong);
