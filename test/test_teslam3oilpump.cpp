@@ -51,6 +51,7 @@ static std::vector<LinRequest> requests;
 static uint8_t pumpResponse[64][8]; // Canned 8 byte reply per frame id
 static uint8_t pendingId = 0;       // Frame id with a reply waiting
 static bool    pumpSilent = false;  // Pump does not answer at all
+static bool    frameSilent[64];     // Pump does not answer this frame id
 static int     currentTick = 0;
 
 LinBus::LinBus() : hw(nullptr)
@@ -65,7 +66,7 @@ void LinBus::Request(uint8_t id, uint8_t* data, uint8_t len)
    requests.push_back(r);
 
    // A header only request asks the pump to answer
-   pendingId = (len == 0 && !pumpSilent) ? id : 0;
+   pendingId = (len == 0 && !pumpSilent && !frameSilent[id]) ? id : 0;
    if (pendingId)
       memcpy(&recvBuffer[payloadIndex], pumpResponse[id], 8);
 }
@@ -107,6 +108,7 @@ void TeslaM3OilPumpTest::TestCaseSetup()
    requests.clear();
    pendingId = 0;
    pumpSilent = false;
+   memset(frameSilent, 0, sizeof(frameSilent));
    currentTick = 0;
    errorMessage = ERROR_NONE;
    SetPumpReplies(60 + 40, 40, 0);
@@ -188,7 +190,8 @@ static void StatusFramesAreDecoded()
    ASSERT(Param::GetFloat(Param::pmpflow) > 2.9f &&
           Param::GetFloat(Param::pmpflow) < 3.1f);
    ASSERT(Param::GetInt(Param::pmpflags) == 0xA55A);
-   ASSERT(Param::GetInt(Param::pmpflags2) == 0x8001);
+   // Top four bits of byte 3 are not used
+   ASSERT(Param::GetInt(Param::pmpflags2) == 0x0001);
    ASSERT(Param::GetInt(Param::upmp) == 12);
 }
 
@@ -255,6 +258,143 @@ static void SilentPumpTimesOut()
    ASSERT(errorMessage == ERR_OILPUMPFAULT);
 }
 
+static void PumpStateAndFaultBitShown()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+   ASSERT(Param::GetInt(Param::pmpstate) == 7);
+
+   // State 2 with the fault bit set
+   pumpResponse[0x2A][0] = 0x0A;
+   RunTicks(pump, 10);
+
+   ASSERT(Param::GetInt(Param::pmpstate) == 2);
+   ASSERT(Param::GetInt(Param::pmpfault) == 1);
+   // One reply is not enough to log a fault
+   ASSERT(errorMessage == ERROR_NONE);
+}
+
+static void FaultLoggedAfterFiftyReplies()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+   pumpResponse[0x2A][0] = 0x08;
+
+   RunTicks(pump, 490); // 49 replies
+   ASSERT(errorMessage == ERROR_NONE);
+
+   RunTicks(pump, 10); // 50th reply
+   ASSERT(errorMessage == ERR_OILPUMPFAULT);
+}
+
+static void FaultCountRestartsWhenBitClears()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+
+   pumpResponse[0x2A][0] = 0x08;
+   RunTicks(pump, 400);
+   pumpResponse[0x2A][0] = 0x00;
+   RunTicks(pump, 10);
+   pumpResponse[0x2A][0] = 0x08;
+   RunTicks(pump, 400);
+
+   ASSERT(errorMessage == ERROR_NONE);
+}
+
+static void PumpStateNotAvailableWhenFlowStatusLost()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+   pumpResponse[0x2A][0] = 0x09;
+   RunTicks(pump, 10);
+   ASSERT(Param::GetInt(Param::pmpstate) == 1);
+
+   // Only 0x2A stops arriving
+   frameSilent[0x2A] = true;
+   RunTicks(pump, 120);
+
+   ASSERT(Param::GetInt(Param::pmpstate) == 7);
+   ASSERT(Param::GetInt(Param::pmpfault) == 0);
+}
+
+static void RpmIsThirteenBits()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+
+   // Top three bits set, which are not part of the speed
+   pumpResponse[0x30][4] = 0x34;
+   pumpResponse[0x30][5] = 0xF2;
+   RunTicks(pump, 10);
+   ASSERT(Param::GetInt(Param::pmprev) == 0x1234);
+
+   // 0x1FFF and 0xFF voltage mean "no reading": keep the last good values
+   pumpResponse[0x30][0] = 0xFF;
+   pumpResponse[0x30][4] = 0xFF;
+   pumpResponse[0x30][5] = 0x1F;
+   RunTicks(pump, 10);
+   ASSERT(Param::GetInt(Param::pmprev) == 0x1234);
+   ASSERT(Param::GetInt(Param::upmp) == 12);
+}
+
+static void ExtraStatusDecoded()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+   Param::SetInt(Param::pmptemp3, 5);
+
+   pumpResponse[0x31][0] = 135;  // 13.5V
+   pumpResponse[0x31][3] = 60;   // 20C
+   pumpResponse[0x31][4] = 70;   // 30C
+   pumpResponse[0x31][5] = 0xFF; // no reading
+   pumpResponse[0x31][6] = 90;   // 50C
+   RunTicks(pump, 10);
+
+   ASSERT(Param::GetFloat(Param::upmpphs) > 13.4f &&
+          Param::GetFloat(Param::upmpphs) < 13.6f);
+   ASSERT(Param::GetInt(Param::pmptemp1) == 20);
+   ASSERT(Param::GetInt(Param::pmptemp2) == 30);
+   ASSERT(Param::GetInt(Param::pmptemp3) == 5);
+   ASSERT(Param::GetInt(Param::pmptemp4) == 50);
+}
+
+static void FaultFlagsLatchUntilTenCleanReplies()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+
+   SetPumpReplies(60 + 40, 40, 0x0001);
+   RunTicks(pump, 10);
+   SetPumpReplies(60 + 40, 40, 0x0002);
+   RunTicks(pump, 10);
+   ASSERT(Param::GetInt(Param::pmpflags) == 0x0003);
+
+   SetPumpReplies(60 + 40, 40, 0);
+   RunTicks(pump, 90); // 9 clean replies
+   ASSERT(Param::GetInt(Param::pmpflags) == 0x0003);
+
+   RunTicks(pump, 10); // 10th clean reply
+   ASSERT(Param::GetInt(Param::pmpflags) == 0);
+   // Fault/status bits never log an error
+   ASSERT(errorMessage == ERROR_NONE);
+}
+
+static void FaultFlagsClearedWhenLost()
+{
+   TeslaM3OilPump pump;
+   pump.SetLinInterface(&lin);
+   SetPumpReplies(60 + 40, 40, 0x00010001);
+   RunTicks(pump, 10);
+   ASSERT(Param::GetInt(Param::pmpflags) == 1);
+
+   frameSilent[0x32] = true;
+   RunTicks(pump, 120);
+
+   ASSERT(Param::GetInt(Param::pmpflags) == 0);
+   ASSERT(Param::GetInt(Param::pmpflags2) == 0);
+}
+
 REGISTER_TEST(
    TeslaM3OilPumpTest,
    SpeedCommandIsFullLengthWithNoTempAtStart,
@@ -264,4 +404,12 @@ REGISTER_TEST(
    NoReadingTempIsIgnored,
    StaleTempTimesOut,
    TempRecoversAfterTimeout,
-   SilentPumpTimesOut);
+   SilentPumpTimesOut,
+   PumpStateAndFaultBitShown,
+   FaultLoggedAfterFiftyReplies,
+   FaultCountRestartsWhenBitClears,
+   PumpStateNotAvailableWhenFlowStatusLost,
+   RpmIsThirteenBits,
+   ExtraStatusDecoded,
+   FaultFlagsLatchUntilTenCleanReplies,
+   FaultFlagsClearedWhenLost);

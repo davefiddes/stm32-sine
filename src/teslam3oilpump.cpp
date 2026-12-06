@@ -29,20 +29,26 @@
  *   bytes 2 to 7 - always zero
  *
  * Pump responds on 0x2A
+ * Pump state in byte 0 bits 0 to 2 (7 = not available), fault in bit 3.
  * Flow actually delivered on byte 1 (0.06 LPM per bit, 0xFF = not known).
  * Oil pressure on byte 2 (2kPa per bit).
  * Oil temp on byte 3 offset -40 in degC (0xFF = not known).
  * Pump responds on 0x32
- * Fault/status bit field in bytes 0 to 3 (individual bit meanings not yet
- * confirmed).
+ * Fault/status bit field: all 16 bits of bytes 0 and 1, and the low 12 bits
+ * of bytes 2 and 3 (individual bit meanings not known).
  * Pump responds on 0x30
  * Pump supply voltage in byte 0 multiply by 0.1. VDC.
- * Pump motor RPM possible in bytes 4 and 5. 5=msb.
+ * Pump motor RPM in the low 13 bits of bytes 4 and 5. 5=msb. 1 RPM per bit,
+ * 0x1FFF = not available.
  * Pump responds on 0x31
- * Polled to match the original Tesla schedule but not decoded.
+ * Phase voltage in byte 0 multiply by 0.1. Four temperatures in bytes 3 to 6
+ * offset -40 in degC (which temperature is which is not known). 0xFF in any
+ * of these = not available. Bytes 1, 2 and 7 are not decoded.
  *
- * The frame format, the 0.06 LPM/bit scale, the polling order and the 20ms
- * spacing come from an analysis of the original Tesla drive unit firmware.
+ * The frame format, the 0.06 LPM/bit scale, the polling order, the 20ms
+ * spacing and the status decoding come from a static analysis of the
+ * original Tesla drive unit firmware. None of it has been checked against a
+ * real pump.
  */
 
 #include "teslam3oilpump.h"
@@ -76,6 +82,29 @@ static const uint8_t MaxLoopTicks = 10;
 //! \brief Value the pump uses in a byte to mean "no reading available"
 static const uint8_t NotAvailable = 0xFF;
 
+//! \brief Pump RPM is a 13 bit value. All ones means "no reading available"
+static const uint16_t RpmMask = 0x1FFF;
+
+//! \brief Pump state value meaning "not available"
+static const uint8_t StateNotAvailable = 7;
+
+//! \brief Only these bits of 0x32 bytes 2 and 3 are read by the original
+//! firmware. The top four bits are ignored
+static const uint16_t FaultFlags2Mask = 0x0FFF;
+
+//! \brief Number of polls in a row without a good reply before a status frame
+//! is treated as lost (about 1 second). Same count as the original firmware
+static const uint8_t LostFramePolls = 10;
+
+//! \brief Number of 0x2A replies in a row with the fault bit set before we
+//! log an oil pump fault (about 5 seconds). Same count as the original
+//! firmware
+static const uint8_t FaultBitPolls = 50;
+
+//! \brief Number of clean 0x32 replies in a row before latched fault/status
+//! bits are cleared (about 1 second). Same count as the original firmware
+static const uint8_t CleanFaultPolls = 10;
+
 //! \brief Offset of the temperature bytes (raw value = degC + 40)
 static const int TempOffset = 40;
 
@@ -101,7 +130,9 @@ static const int MinimumOilTemp = -30;
  */
 TeslaM3OilPump::TeslaM3OilPump()
 : lin(nullptr), tickCount(0), ticksSinceLastResponse(0),
-  ticksSinceValidTemp(0), oilTempValid(false), oilTempController()
+  ticksSinceValidTemp(0), oilTempValid(false), flowStatusMisses(0),
+  faultStatusMisses(0), faultBitCount(0), cleanFaultCount(0),
+  expectedReply(0), oilTempController()
 {
 }
 
@@ -115,6 +146,9 @@ void TeslaM3OilPump::SetLinInterface(LinBus* l)
    // Turn on the LIN transceiver
    DigIo::lin_wake.Clear();
    DigIo::lin_nslp.Set();
+
+   // We know nothing about the pump state until it answers
+   Param::SetInt(Param::pmpstate, StateNotAvailable);
 }
 
 /**
@@ -132,22 +166,29 @@ void TeslaM3OilPump::Ms10Task()
    {
    case 0:
       SendSpeedRequest();
+      expectedReply = 0;
       break;
 
    case 2:
       lin->Request(FlowPressureTempStatusPID, 0, 0);
+      expectedReply = FlowPressureTempStatusPID;
+      CheckFlowStatusLost();
       break;
 
    case 4:
       lin->Request(FaultStatusPID, 0, 0);
+      expectedReply = FaultStatusPID;
+      CheckFaultStatusLost();
       break;
 
    case 6:
       lin->Request(VoltageSpeedStatusPID, 0, 0);
+      expectedReply = VoltageSpeedStatusPID;
       break;
 
    case 8:
       lin->Request(ExtraStatusPID, 0, 0);
+      expectedReply = ExtraStatusPID;
       break;
 
    default:
@@ -195,8 +236,14 @@ void TeslaM3OilPump::SendSpeedRequest()
  */
 void TeslaM3OilPump::ProcessStatusResponse()
 {
+   // A reply stays in the receive buffer until the next request. Only handle
+   // it once so the counters below count replies, not 10ms ticks
+   if (expectedReply == 0)
+      return;
+
    if (lin->HasReceived(FlowPressureTempStatusPID, FlowPressureTempStatusLen))
    {
+      expectedReply = 0;
       uint8_t* data = lin->GetReceivedBytes();
 
       // Motor oil temperature
@@ -221,28 +268,140 @@ void TeslaM3OilPump::ProcessStatusResponse()
       // Motor oil pressure in psi
       Param::SetFloat(Param::oilpres, (data[2] * 2) * 0.14503);
 
+      // Pump state (bits 0 to 2) and pump fault bit (bit 3)
+      bool faultBit = (data[0] & 0x08) != 0;
+      Param::SetInt(Param::pmpstate, data[0] & 0x07);
+      Param::SetInt(Param::pmpfault, faultBit);
+
+      // Only log a fault once the pump has reported it for many replies in a
+      // row, like the original firmware. This only logs the error, it does
+      // not derate the drive
+      if (!faultBit)
+      {
+         faultBitCount = 0;
+      }
+      else if (faultBitCount < FaultBitPolls)
+      {
+         faultBitCount++;
+         if (faultBitCount == FaultBitPolls)
+            ErrorMessage::Post(ERR_OILPUMPFAULT);
+      }
+
+      flowStatusMisses = 0;
       ticksSinceLastResponse = 0;
    }
    else if (lin->HasReceived(FaultStatusPID, FaultStatusLen))
    {
+      expectedReply = 0;
       uint8_t* data = lin->GetReceivedBytes();
 
       // Fault/status bit field. It is split into two 16 bit values as a
-      // spot value cannot hold all 32 bits. Individual bits are shown as
-      // received. They are not used to raise an error as their meaning is
-      // not confirmed yet
-      Param::SetInt(Param::pmpflags, (data[1] << 8) | data[0]);
-      Param::SetInt(Param::pmpflags2, (data[3] << 8) | data[2]);
+      // spot value cannot hold all of it. The meaning of the bits is not
+      // known so they are only shown, never used to raise an error.
+      // Like the original firmware, a bit stays set (latched) once seen and
+      // all bits clear only after several clean replies in a row
+      uint16_t flags = (data[1] << 8) | data[0];
+      uint16_t flags2 = ((data[3] << 8) | data[2]) & FaultFlags2Mask;
+
+      if (flags != 0 || flags2 != 0)
+      {
+         cleanFaultCount = 0;
+         Param::SetInt(Param::pmpflags, Param::GetInt(Param::pmpflags) | flags);
+         Param::SetInt(
+            Param::pmpflags2, Param::GetInt(Param::pmpflags2) | flags2);
+      }
+      else if (cleanFaultCount < CleanFaultPolls)
+      {
+         cleanFaultCount++;
+         if (cleanFaultCount == CleanFaultPolls)
+         {
+            Param::SetInt(Param::pmpflags, 0);
+            Param::SetInt(Param::pmpflags2, 0);
+         }
+      }
+
+      faultStatusMisses = 0;
       ticksSinceLastResponse = 0;
    }
    else if (lin->HasReceived(VoltageSpeedStatusPID, VoltageSpeedStatusLen))
    {
+      expectedReply = 0;
       uint8_t* data = lin->GetReceivedBytes();
 
-      Param::SetFloat(
-         Param::upmp, data[0] * 0.1); // Oil pump 12V supply Voltage.
-      Param::SetInt(Param::pmprev, (data[5] << 8) | (data[4])); // Oil pump RPM
+      // Oil pump 12V supply Voltage. Keep the last good value if the pump
+      // has no reading
+      if (data[0] != NotAvailable)
+         Param::SetFloat(Param::upmp, data[0] * 0.1);
+
+      // Oil pump RPM. Only the low 13 bits are speed. Keep the last good
+      // value if the pump has no reading, the same as for the temperatures
+      uint16_t rpm = ((data[5] << 8) | data[4]) & RpmMask;
+      if (rpm != RpmMask)
+         Param::SetInt(Param::pmprev, rpm);
+
       ticksSinceLastResponse = 0;
+   }
+   else if (lin->HasReceived(ExtraStatusPID, ExtraStatusLen))
+   {
+      expectedReply = 0;
+      uint8_t* data = lin->GetReceivedBytes();
+
+      // Pump phase voltage
+      if (data[0] != NotAvailable)
+         Param::SetFloat(Param::upmpphs, data[0] * 0.1);
+
+      // Four pump temperatures. Which part of the pump each one measures is
+      // not known. Limited like the oil temperature to avoid underflowing
+      // the common OI CAN map temp offset
+      const Param::PARAM_NUM temps[] = {
+         Param::pmptemp1, Param::pmptemp2, Param::pmptemp3, Param::pmptemp4
+      };
+
+      for (int i = 0; i < 4; i++)
+      {
+         if (data[3 + i] != NotAvailable)
+            Param::SetInt(
+               temps[i], MAX(MinimumOilTemp, data[3 + i] - TempOffset));
+      }
+
+      // The original firmware does not supervise this frame so it does not
+      // count as a sign of life from the pump
+   }
+}
+
+/**
+ * \brief Called each time 0x2A is polled. If the pump has not answered it
+ * for a while, show the pump state as not available
+ */
+void TeslaM3OilPump::CheckFlowStatusLost()
+{
+   if (flowStatusMisses < LostFramePolls)
+   {
+      flowStatusMisses++;
+   }
+   else
+   {
+      Param::SetInt(Param::pmpstate, StateNotAvailable);
+      Param::SetInt(Param::pmpfault, 0);
+      faultBitCount = 0;
+   }
+}
+
+/**
+ * \brief Called each time 0x32 is polled. If the pump has not answered it
+ * for a while, clear the fault/status bits as they are no longer known
+ */
+void TeslaM3OilPump::CheckFaultStatusLost()
+{
+   if (faultStatusMisses < LostFramePolls)
+   {
+      faultStatusMisses++;
+   }
+   else
+   {
+      Param::SetInt(Param::pmpflags, 0);
+      Param::SetInt(Param::pmpflags2, 0);
+      cleanFaultCount = 0;
    }
 }
 

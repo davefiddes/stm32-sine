@@ -30,20 +30,26 @@
  *   bytes 2 to 7 - always zero
  *
  * Pump responds on 0x2A
+ * Pump state in byte 0 bits 0 to 2 (7 = not available), fault in bit 3.
  * Flow actually delivered on byte 1 (0.06 LPM per bit, 0xFF = not known).
  * Oil pressure on byte 2 (2kPa per bit).
  * Oil temp on byte 3 offset -40 in degC (0xFF = not known).
  * Pump responds on 0x32
- * Fault/status bit field in bytes 0 to 3 (individual bit meanings not yet
- * confirmed).
+ * Fault/status bit field: all 16 bits of bytes 0 and 1, and the low 12 bits
+ * of bytes 2 and 3 (individual bit meanings not known).
  * Pump responds on 0x30
  * Pump supply voltage in byte 0 multiply by 0.1. VDC.
- * Pump motor RPM possible in bytes 4 and 5. 5=msb.
+ * Pump motor RPM in the low 13 bits of bytes 4 and 5. 5=msb. 1 RPM per bit,
+ * 0x1FFF = not available.
  * Pump responds on 0x31
- * Polled to match the original Tesla schedule but not decoded.
+ * Phase voltage in byte 0 multiply by 0.1. Four temperatures in bytes 3 to 6
+ * offset -40 in degC (which temperature is which is not known). 0xFF in any
+ * of these = not available. Bytes 1, 2 and 7 are not decoded.
  *
- * The frame format, the 0.06 LPM/bit scale, the polling order and the 20ms
- * spacing come from an analysis of the original Tesla drive unit firmware.
+ * The frame format, the 0.06 LPM/bit scale, the polling order, the 20ms
+ * spacing and the status decoding come from a static analysis of the
+ * original Tesla drive unit firmware. None of it has been checked against a
+ * real pump.
  */
 
 #ifndef TESLAM3OILPUMP_H
@@ -66,6 +72,8 @@ private:
    void SendSpeedRequest();
    void ProcessStatusResponse();
    void CheckForFaults();
+   void CheckFlowStatusLost();
+   void CheckFaultStatusLost();
 
 private:
    LinBus*           lin;
@@ -73,6 +81,11 @@ private:
    uint16_t          ticksSinceLastResponse;
    uint16_t          ticksSinceValidTemp;
    bool              oilTempValid;
+   uint8_t           flowStatusMisses;
+   uint8_t           faultStatusMisses;
+   uint8_t           faultBitCount;
+   uint8_t           cleanFaultCount;
+   uint8_t           expectedReply;
    OilTempController oilTempController;
 };
 
