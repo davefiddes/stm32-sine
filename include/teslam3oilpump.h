@@ -24,14 +24,26 @@
  *
  * LIN bus speed is 19.2kbps and uses protocol 2.1.
  * Message interval is 20ms from Master (inverter) to Slave (pump) and vice
- * versa. Message ID 0x0A from Inverter to Pump 8 bits 0-255 commands pump
- * speed. 2 bytes. Speed command in byte 0.
+ * versa. Message ID 0x0A from Inverter to Pump is a full 8 byte frame:
+ *   byte 0 - oil temperature in degC with a +40 offset (0xFF = not known)
+ *   byte 1 - commanded flow, 0.06 litres per minute (LPM) per bit
+ *   bytes 2 to 7 - always zero
  *
  * Pump responds on 0x2A
- * Oil temp on byte 3 offset -40 in degC.
+ * Flow actually delivered on byte 1 (0.06 LPM per bit, 0xFF = not known).
+ * Oil pressure on byte 2 (2kPa per bit).
+ * Oil temp on byte 3 offset -40 in degC (0xFF = not known).
+ * Pump responds on 0x32
+ * Fault/status bit field in bytes 0 to 3 (individual bit meanings not yet
+ * confirmed).
  * Pump responds on 0x30
  * Pump supply voltage in byte 0 multiply by 0.1. VDC.
  * Pump motor RPM possible in bytes 4 and 5. 5=msb.
+ * Pump responds on 0x31
+ * Polled to match the original Tesla schedule but not decoded.
+ *
+ * The frame format, the 0.06 LPM/bit scale, the polling order and the 20ms
+ * spacing come from an analysis of the original Tesla drive unit firmware.
  */
 
 #ifndef TESLAM3OILPUMP_H
@@ -59,6 +71,7 @@ private:
    LinBus*           lin;
    uint8_t           tickCount;
    uint16_t          ticksSinceLastResponse;
+   bool              oilTempValid;
    OilTempController oilTempController;
 };
 

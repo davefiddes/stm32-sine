@@ -23,14 +23,26 @@
  *
  * LIN bus speed is 19.2kbps and uses protocol 2.1.
  * Message interval is 20ms from Master (inverter) to Slave (pump) and vice
- * versa. Message ID 0x0A from Inverter to Pump 8 bits 0-255 commands pump
- * speed. 2 bytes. Speed command in byte 0.
+ * versa. Message ID 0x0A from Inverter to Pump is a full 8 byte frame:
+ *   byte 0 - oil temperature in degC with a +40 offset (0xFF = not known)
+ *   byte 1 - commanded flow, 0.06 litres per minute (LPM) per bit
+ *   bytes 2 to 7 - always zero
  *
  * Pump responds on 0x2A
- * Oil temp on byte 3 offset -40 in degC.
+ * Flow actually delivered on byte 1 (0.06 LPM per bit, 0xFF = not known).
+ * Oil pressure on byte 2 (2kPa per bit).
+ * Oil temp on byte 3 offset -40 in degC (0xFF = not known).
+ * Pump responds on 0x32
+ * Fault/status bit field in bytes 0 to 3 (individual bit meanings not yet
+ * confirmed).
  * Pump responds on 0x30
  * Pump supply voltage in byte 0 multiply by 0.1. VDC.
  * Pump motor RPM possible in bytes 4 and 5. 5=msb.
+ * Pump responds on 0x31
+ * Polled to match the original Tesla schedule but not decoded.
+ *
+ * The frame format, the 0.06 LPM/bit scale, the polling order and the 20ms
+ * spacing come from an analysis of the original Tesla drive unit firmware.
  */
 
 #include "teslam3oilpump.h"
@@ -43,16 +55,32 @@
 // LIN protocol PID definitions
 
 static const uint8_t SpeedRequestPID = 0x0A;
-static const uint8_t SpeedRequestLen = 2;
+//! \brief The pump expects a full length frame, not just the bytes we use
+static const uint8_t SpeedRequestLen = 8;
 
 static const uint8_t FlowPressureTempStatusPID = 0x2A;
 static const uint8_t FlowPressureTempStatusLen = 8;
 
+static const uint8_t FaultStatusPID = 0x32;
+static const uint8_t FaultStatusLen = 8;
+
 static const uint8_t VoltageSpeedStatusPID = 0x30;
 static const uint8_t VoltageSpeedStatusLen = 8;
 
+static const uint8_t ExtraStatusPID = 0x31;
+static const uint8_t ExtraStatusLen = 8;
+
 //! \brief Aim for a 100ms loop duration
 static const uint8_t MaxLoopTicks = 10;
+
+//! \brief Value the pump uses in a byte to mean "no reading available"
+static const uint8_t NotAvailable = 0xFF;
+
+//! \brief Offset of the temperature bytes (raw value = degC + 40)
+static const int TempOffset = 40;
+
+//! \brief Litres per minute represented by each bit of a flow byte
+static const float FlowPerBit = 0.06;
 
 //! \brief Maximum time we are prepared to wait for a valid response from the
 //! pump in 10ms ticks
@@ -65,7 +93,8 @@ static const int MinimumOilTemp = -30;
  * \brief Initialise the oil pump controller
  */
 TeslaM3OilPump::TeslaM3OilPump()
-: lin(nullptr), tickCount(0), ticksSinceLastResponse(0), oilTempController()
+: lin(nullptr), tickCount(0), ticksSinceLastResponse(0), oilTempValid(false),
+  oilTempController()
 {
 }
 
@@ -89,20 +118,29 @@ void TeslaM3OilPump::Ms10Task()
 {
    ProcessStatusResponse();
 
-   // Statically schedule requests. A 10ms tick is sufficient for a max length
-   // LIN request to be processed
+   // Statically schedule requests in the same order as the original Tesla
+   // firmware: speed command, then the four status frames. Each request gets
+   // a 20ms slot (two 10ms ticks) which is plenty for a max length LIN frame
    switch (tickCount)
    {
    case 0:
       SendSpeedRequest();
       break;
 
-   case 1:
+   case 2:
       lin->Request(FlowPressureTempStatusPID, 0, 0);
       break;
 
-   case 2:
+   case 4:
+      lin->Request(FaultStatusPID, 0, 0);
+      break;
+
+   case 6:
       lin->Request(VoltageSpeedStatusPID, 0, 0);
+      break;
+
+   case 8:
+      lin->Request(ExtraStatusPID, 0, 0);
       break;
 
    default:
@@ -117,12 +155,29 @@ void TeslaM3OilPump::Ms10Task()
 }
 
 /**
- * \brief Send the currently configured static pump speed to the pump
+ * \brief Send the currently required pump speed and oil temperature to the
+ * pump
+ *
+ * The pump wants a full 8 byte frame. Byte 0 carries the oil temperature
+ * (+40 offset) and byte 1 the flow request. The remaining bytes are zero.
  */
 void TeslaM3OilPump::SendSpeedRequest()
 {
-   uint8_t lindata[SpeedRequestLen];
-   lindata[0] = 0xFF;
+   uint8_t lindata[SpeedRequestLen] = { 0 };
+
+   if (oilTempValid)
+   {
+      // Pass on the oil temperature the pump reported. Keep it clear of the
+      // "not available" marker value
+      int tmpoil = Param::GetInt(Param::tmpoil) + TempOffset;
+      lindata[0] = MAX(0, MIN(tmpoil, NotAvailable - 1));
+   }
+   else
+   {
+      // We have not heard a valid temperature from the pump (yet)
+      lindata[0] = NotAvailable;
+   }
+
    lindata[1] = oilTempController.PumpSpeed();
    lin->Request(SpeedRequestPID, lindata, sizeof(lindata));
 }
@@ -138,14 +193,38 @@ void TeslaM3OilPump::ProcessStatusResponse()
       uint8_t* data = lin->GetReceivedBytes();
 
       // Motor oil temperature
-      // We limit to a minimum value to avoid underflowing the common
-      // OI CAN map temp offset
-      int tmpoil = MAX(MinimumOilTemp, data[3] - 40);
-      Param::SetInt(Param::tmpoil, tmpoil);
+      // The pump sends 0xFF when it has no reading. Ignore it rather than
+      // treating it as a very hot oil temperature (which would send the pump
+      // to maximum speed)
+      if (data[3] != NotAvailable)
+      {
+         // We limit to a minimum value to avoid underflowing the common
+         // OI CAN map temp offset
+         int tmpoil = MAX(MinimumOilTemp, data[3] - TempOffset);
+         Param::SetInt(Param::tmpoil, tmpoil);
+         oilTempValid = true;
+      }
+
+      // Flow the pump is actually delivering. This shows whether the pump is
+      // following the speed we ask for
+      if (data[1] != NotAvailable)
+         Param::SetFloat(Param::pmpflow, data[1] * FlowPerBit);
 
       // Motor oil pressure in psi
       Param::SetFloat(Param::oilpres, (data[2] * 2) * 0.14503);
 
+      ticksSinceLastResponse = 0;
+   }
+   else if (lin->HasReceived(FaultStatusPID, FaultStatusLen))
+   {
+      uint8_t* data = lin->GetReceivedBytes();
+
+      // Fault/status bit field. It is split into two 16 bit values as a
+      // spot value cannot hold all 32 bits. Individual bits are shown as
+      // received. They are not used to raise an error as their meaning is
+      // not confirmed yet
+      Param::SetInt(Param::pmpflags, (data[1] << 8) | data[0]);
+      Param::SetInt(Param::pmpflags2, (data[3] << 8) | data[2]);
       ticksSinceLastResponse = 0;
    }
    else if (lin->HasReceived(VoltageSpeedStatusPID, VoltageSpeedStatusLen))
@@ -180,6 +259,12 @@ void TeslaM3OilPump::CheckForFaults()
       Param::SetInt(Param::oilpres, 0);
       Param::SetInt(Param::upmp, 0);
       Param::SetInt(Param::pmprev, 0);
+      Param::SetInt(Param::pmpflow, 0);
+      Param::SetInt(Param::pmpflags, 0);
+      Param::SetInt(Param::pmpflags2, 0);
+
+      // The temperature we have is no longer trustworthy. Tell the pump so
+      oilTempValid = false;
    }
 }
 

@@ -32,9 +32,13 @@
  *
  * Parameters used:
  *    tmpoillow - Temp below which the pump runs at nominal speed
- *    tmpoilhigh - Temp above which the pump runs at maximum speed
+ *    tmpoilhigh - Temp above which the pump runs at its hot speed
  *    pumpspeedidle - Nominal pump speed to use when not running
  *    pumpspeed - Nominal pump speed when running normally
+ *
+ * Pump speeds are in units of 0.06 litres per minute. The hot speed is 90
+ * (5.4 LPM) or the nominal speed if that is higher and nothing is ever
+ * requested above 150 (9.0 LPM).
  *
  * Spot values used:
  *    tmpoil - Current oil temperature

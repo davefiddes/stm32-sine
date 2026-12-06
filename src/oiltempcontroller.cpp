@@ -21,8 +21,15 @@
 #include "my_math.h"
 #include "params.h"
 
-//! \brief Maximum permitted oil pump speed
-static const uint8_t MaxPumpSpeed = 255;
+//! \brief Absolute maximum pump speed we will ever command. The speed byte is
+//! in units of 0.06 litres per minute (LPM) so 150 is 9.0 LPM, the highest
+//! flow the original Tesla firmware asks for
+static const uint8_t MaxPumpSpeed = 150;
+
+//! \brief Pump speed the temperature controller ramps up to when the oil is
+//! hot. 90 is 5.4 LPM, the highest normal demand in the original Tesla
+//! firmware. It is never lower than the configured pump speed
+static const uint8_t HotPumpSpeed = 90;
 
 /**
  * \brief Initialise the oil temperature controller
@@ -83,9 +90,14 @@ uint8_t OilTempController::ComputePumpSpeed(
    int16_t tmpoilhigh,
    uint8_t pumpspeedlower)
 {
+   // Never ask for less than the user configured, and never more than the
+   // absolute maximum
+   pumpspeedlower = MIN(pumpspeedlower, MaxPumpSpeed);
+   uint8_t hotspeed = MAX(pumpspeedlower, HotPumpSpeed);
+
    if (tmpoil >= tmpoilhigh)
    {
-      return MaxPumpSpeed;
+      return hotspeed;
    }
    else if (tmpoil <= tmpoillow)
    {
@@ -95,6 +107,6 @@ uint8_t OilTempController::ComputePumpSpeed(
    {
       // Linear interpolation between lower and upper speed
       float ratio = float(tmpoil - tmpoillow) / float(tmpoilhigh - tmpoillow);
-      return pumpspeedlower + uint8_t(ratio * (MaxPumpSpeed - pumpspeedlower));
+      return pumpspeedlower + uint8_t(ratio * (hotspeed - pumpspeedlower));
    }
 }
