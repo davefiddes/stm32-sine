@@ -19,6 +19,8 @@ Over the original stm32-sine firmware this fork adds:
 
 Binary releases can be found on the [releases page](../../releases).
 
+Maintainers should follow the documented [release process](RELEASE-PROCESS.md).
+
 ## Hardware
 
 The replacement Tesla Model 3 Drive Unit PCB V3.2 required to run this firmware can be purchased from the
