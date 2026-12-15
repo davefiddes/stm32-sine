@@ -32,9 +32,15 @@
  *
  * Parameters used:
  *    tmpoillow - Temp below which the pump runs at nominal speed
- *    tmpoilhigh - Temp above which the pump runs at maximum speed
+ *    tmpoilhigh - Temp above which the pump runs at its hot speed
  *    pumpspeedidle - Nominal pump speed to use when not running
  *    pumpspeed - Nominal pump speed when running normally
+ *
+ * Pump speeds are in units of 0.06 litres per minute. The hot speed is 90
+ * (5.4 LPM) or the nominal speed if that is higher. Nothing is ever
+ * requested below 15 (0.9 LPM) or above 150 (9.0 LPM). Above tmpoilhigh the
+ * speed holds at the hot speed, so a nominal speed below 90 has no effect
+ * there. If the oil temperature is not valid the hot speed is used.
  *
  * Spot values used:
  *    tmpoil - Current oil temperature
@@ -46,6 +52,7 @@ public:
    OilTempController();
 
    uint8_t PumpSpeed() const;
+   void    SetOilTempValid(bool valid);
    void    Ms100Task();
 
 private:
@@ -57,6 +64,7 @@ private:
 
 private:
    uint8_t m_currentSpeed;
+   bool    m_oilTempValid;
 };
 
 #endif // OILTEMPCONTROLLER_H

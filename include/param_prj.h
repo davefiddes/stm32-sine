@@ -25,7 +25,7 @@
    3. Display values
  */
 //Next param id (increase when adding new parameter!): 170
-//Next value Id: 2067
+//Next value Id: 2077
 /*              category     name         unit       min     max     default id */
 
 #define MOTOR_PARAMETERS_COMMON \
@@ -170,8 +170,8 @@
     PARAM_ENTRY(CAT_OILPUMP, tmpoilmax,   "°C",     70,    100,    100,      165 ) \
     PARAM_ENTRY(CAT_OILPUMP, tmpoilhigh,  "°C",     10,    100,     45,      166 ) \
     PARAM_ENTRY(CAT_OILPUMP, tmpoillow,   "°C",     10,    100,     25,      167 ) \
-    PARAM_ENTRY(CAT_OILPUMP, pumpspeed,   "dig",     0,    255,     70,      164 ) \
-    PARAM_ENTRY(CAT_OILPUMP, pumpspeedidle,"dig",    0,    255,     17,      168 ) \
+    PARAM_ENTRY(CAT_OILPUMP, pumpspeed,   "dig",     15,   150,     70,      164 ) \
+    PARAM_ENTRY(CAT_OILPUMP, pumpspeedidle,"dig",    15,   150,     15,      168 ) \
 
 #define VALUE_BLOCK1 \
     VALUE_ENTRY(version,     VERSTR,  2039 ) \
@@ -204,6 +204,16 @@
     VALUE_ENTRY(upmp,        "V",     2064 ) \
     VALUE_ENTRY(pmprev,      "RPM",   2065 ) \
     VALUE_ENTRY(oilpres,     "PSI",   2066 ) \
+    VALUE_ENTRY(pmpflow,     "LPM",   2067 ) \
+    VALUE_ENTRY(pmpflags,    "dig",   2068 ) \
+    VALUE_ENTRY(pmpflags2,   "dig",   2069 ) \
+    VALUE_ENTRY(pmpstate,    "dig",   2070 ) \
+    VALUE_ENTRY(pmpfault,    ONOFF,   2071 ) \
+    VALUE_ENTRY(upmpphs,     "V",     2072 ) \
+    VALUE_ENTRY(pmptemp1,    "°C",    2073 ) \
+    VALUE_ENTRY(pmptemp2,    "°C",    2074 ) \
+    VALUE_ENTRY(pmptemp3,    "°C",    2075 ) \
+    VALUE_ENTRY(pmptemp4,    "°C",    2076 ) \
     VALUE_ENTRY(pwmio,       "",      2045 ) \
     VALUE_ENTRY(canio,       CANIOS,  2022 ) \
     VALUE_ENTRY(din_cruise,  ONOFF,   2023 ) \

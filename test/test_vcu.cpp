@@ -33,7 +33,8 @@ static uint32_t crc32_word(uint32_t Crc, uint32_t Data);
 static uint32_t crc = 0;
 static uint32_t rtc = 0;
 static uint32_t speed = 0;
-static ERROR_MESSAGE_NUM errorMessage;
+// Last error posted. Shared with other test files
+ERROR_MESSAGE_NUM errorMessage;
 
 class VCUTest: public UnitTest
 {

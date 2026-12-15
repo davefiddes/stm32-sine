@@ -21,14 +21,48 @@
 #include "my_math.h"
 #include "params.h"
 
-//! \brief Maximum permitted oil pump speed
-static const uint8_t MaxPumpSpeed = 255;
+//! \brief Absolute maximum pump speed we will ever command. The speed byte is
+//! in units of 0.06 litres per minute (LPM) so 150 is 9.0 LPM, the highest
+//! flow the original Tesla firmware asks for
+static const uint8_t MaxPumpSpeed = 150;
+
+//! \brief Pump speed the temperature controller ramps up to when the oil is
+//! hot. 90 is 5.4 LPM, the highest normal demand in the original Tesla
+//! firmware. It is never lower than the configured pump speed
+static const uint8_t HotPumpSpeed = 90;
+
+//! \brief Lowest pump speed we will command while the pump is meant to run.
+//! 15 is 0.9 LPM, the lowest flow the original Tesla firmware asks for
+static const uint8_t MinPumpSpeed = 15;
+
+/**
+ * \brief Keep a configured pump speed inside the permitted range
+ *
+ * Parameters restored from flash are not range checked, so an old saved value
+ * (e.g. 255 from earlier firmware) could otherwise get through.
+ */
+static uint8_t LimitPumpSpeed(int speed)
+{
+   return MAX(int(MinPumpSpeed), MIN(speed, int(MaxPumpSpeed)));
+}
 
 /**
  * \brief Initialise the oil temperature controller
  */
-OilTempController::OilTempController() : m_currentSpeed(0)
+OilTempController::OilTempController()
+: m_currentSpeed(MinPumpSpeed), m_oilTempValid(true)
 {
+}
+
+/**
+ * \brief Tell the controller whether the oil temperature can be trusted
+ *
+ * When it can't, the pump is run at its hot speed so the motor keeps being
+ * cooled, rather than relying on an old or missing reading.
+ */
+void OilTempController::SetOilTempValid(bool valid)
+{
+   m_oilTempValid = valid;
 }
 
 /**
@@ -47,8 +81,12 @@ void OilTempController::Ms100Task()
    int16_t tmpoil = Param::GetInt(Param::tmpoil);
    int16_t tmpoilhigh = Param::GetInt(Param::tmpoilhigh);
    int16_t tmpoillow = Param::GetInt(Param::tmpoillow);
-   uint8_t pumpspeed = Param::GetInt(Param::pumpspeed);
-   uint8_t pumpspeedidle = Param::GetInt(Param::pumpspeedidle);
+   uint8_t pumpspeed = LimitPumpSpeed(Param::GetInt(Param::pumpspeed));
+   uint8_t pumpspeedidle = LimitPumpSpeed(Param::GetInt(Param::pumpspeedidle));
+
+   // No trustworthy temperature: behave as if the oil is hot
+   if (!m_oilTempValid)
+      tmpoil = tmpoilhigh;
 
    // Fix possible misconfiguration of temperature limits in such a way that
    // the pump runs faster
@@ -83,9 +121,14 @@ uint8_t OilTempController::ComputePumpSpeed(
    int16_t tmpoilhigh,
    uint8_t pumpspeedlower)
 {
+   // Never ask for less than the user configured, and always stay between
+   // the minimum and absolute maximum
+   pumpspeedlower = LimitPumpSpeed(pumpspeedlower);
+   uint8_t hotspeed = MAX(pumpspeedlower, HotPumpSpeed);
+
    if (tmpoil >= tmpoilhigh)
    {
-      return MaxPumpSpeed;
+      return hotspeed;
    }
    else if (tmpoil <= tmpoillow)
    {
@@ -95,6 +138,6 @@ uint8_t OilTempController::ComputePumpSpeed(
    {
       // Linear interpolation between lower and upper speed
       float ratio = float(tmpoil - tmpoillow) / float(tmpoilhigh - tmpoillow);
-      return pumpspeedlower + uint8_t(ratio * (MaxPumpSpeed - pumpspeedlower));
+      return pumpspeedlower + uint8_t(ratio * (hotspeed - pumpspeedlower));
    }
 }
