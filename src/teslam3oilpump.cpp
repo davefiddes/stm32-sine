@@ -43,7 +43,8 @@
 // LIN protocol PID definitions
 
 static const uint8_t SpeedRequestPID = 0x0A;
-static const uint8_t SpeedRequestLen = 2;
+static const uint8_t SpeedRequestV1Len = 2;
+static const uint8_t SpeedRequestV2Len = 8;
 
 static const uint8_t FlowPressureTempStatusPID = 0x2A;
 static const uint8_t FlowPressureTempStatusLen = 8;
@@ -121,10 +122,18 @@ void TeslaM3OilPump::Ms10Task()
  */
 void TeslaM3OilPump::SendSpeedRequest()
 {
-   uint8_t lindata[SpeedRequestLen];
+   uint8_t lindata[SpeedRequestV2Len] = {};
    lindata[0] = 0xFF;
    lindata[1] = oilTempController.PumpSpeed();
-   lin->Request(SpeedRequestPID, lindata, sizeof(lindata));
+
+   if (Param::GetInt(Param::pumpver) == PUMPVERS_V1)
+   {
+      lin->Request(SpeedRequestPID, lindata, SpeedRequestV1Len);
+   }
+   else
+   {
+      lin->Request(SpeedRequestPID, lindata, sizeof(lindata));
+   }
 }
 
 /**
